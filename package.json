@@ -1,0 +1,14 @@
+{
+  "name": "pollo-frito-bot",
+  "version": "1.0.0",
+  "description": "Bot de WhatsApp multifunciones Pollo Frito (YouTube MP3/MP4 y Stickers con audio)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "baileys": "^7.0.0-rc14",
+    "pino": "^9.0.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
