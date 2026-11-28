@@ -3,6 +3,7 @@ const { exec } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const util = require('util');
+const { sendNativeSoundSticker } = require('./soundSticker');
 
 const execAsync = util.promisify(exec);
 const TEMP_DIR = path.join(__dirname, 'temp');
@@ -101,9 +102,9 @@ function buildMenu(pushName) {
         `╰━━━━━━━━━━━━━━━━━━━━⬣\n\n` +
         `╭━━〔 ✨ *STICKERS* 〕━━⬣\n` +
         `┃ 🖼️ *.sticker* / *.s*\n` +
-        `┃    ↳ _Sticker normal (imagen o video máx. 15s)_\n` +
+        `┃    ↳ _Sticker (con sonido nativo si es video, máx. 15s)_\n` +
         `┃ 🔊 *.sticker2* / *.s2*\n` +
-        `┃    ↳ _Sticker animado + audio (video máx. 15s)_\n` +
+        `┃    ↳ _Sticker + audio MP3 separado (video máx. 15s)_\n` +
         `┃ 📝 *.borrador*\n` +
         `┃    ↳ _Paso 1: Audio | Paso 2: Imagen/Sticker_\n` +
         `┃ ❌ *.cancelar*\n` +
@@ -262,25 +263,25 @@ async function handleDraftStep(sock, msg, jid, sessionKey) {
 
         const id = Date.now();
         const rawAudio = path.join(TEMP_DIR, `draft_in_${id}.ogg`);
-        const mp3Audio = path.join(TEMP_DIR, `draft_mp3_${id}.mp3`);
+        const opusAudio = path.join(TEMP_DIR, `draft_opus_${id}.ogg`);
 
         try {
             const buffer = await downloadMediaMessage(msg, 'buffer', {});
             fs.writeFileSync(rawAudio, buffer);
 
             const duration = await getMediaDuration(rawAudio);
-            if (duration > MAX_STICKER_SECONDS) {
+            if (Math.floor(duration) > MAX_STICKER_SECONDS) {
                 await sock.sendMessage(
                     jid,
-                    { text: `⚠️ *Supera el límite de tiempo:* El audio dura ${Math.ceil(duration)}s y el máximo permitido es de ${MAX_STICKER_SECONDS} segundos. Envía otro audio.` },
+                    { text: `⚠️ *Supera el límite de tiempo:* El audio dura ${Math.floor(duration)}s y el máximo permitido es de ${MAX_STICKER_SECONDS} segundos. Envía otro audio.` },
                     { quoted: msg }
                 );
                 return;
             }
 
-            await execAsync(`ffmpeg -y -i "${rawAudio}" -t ${MAX_STICKER_SECONDS} -vn -c:a libmp3lame -b:a 128k "${mp3Audio}"`);
+            await execAsync(`ffmpeg -y -i "${rawAudio}" -t ${MAX_STICKER_SECONDS} -vn -c:a libopus -b:a 32k -ar 48000 -ac 1 "${opusAudio}"`);
             session.step = 2;
-            session.audioPath = mp3Audio;
+            session.audioPath = opusAudio;
 
             await sock.sendMessage(
                 jid,
@@ -324,10 +325,10 @@ async function handleDraftStep(sock, msg, jid, sessionKey) {
 
             if (isVideo) {
                 const duration = await getMediaDuration(inputPath);
-                if (duration > MAX_STICKER_SECONDS) {
+                if (Math.floor(duration) > MAX_STICKER_SECONDS) {
                     await sock.sendMessage(
                         jid,
-                        { text: `⚠️ *Supera el límite de tiempo:* El video dura ${Math.ceil(duration)}s y el máximo es de ${MAX_STICKER_SECONDS} segundos.` },
+                        { text: `⚠️ *Supera el límite de tiempo:* El video dura ${Math.floor(duration)}s y el máximo es de ${MAX_STICKER_SECONDS} segundos.` },
                         { quoted: msg }
                     );
                     return;
@@ -340,12 +341,13 @@ async function handleDraftStep(sock, msg, jid, sessionKey) {
                 await createWebpSticker(inputPath, webpPath, isVideo);
             }
 
-            await sock.sendMessage(jid, { sticker: fs.readFileSync(webpPath) }, { quoted: msg });
-            await sock.sendMessage(jid, {
-                audio: fs.readFileSync(session.audioPath),
-                mimetype: 'audio/mpeg',
-                ptt: false
-            }, { quoted: msg });
+            await sendNativeSoundSticker(
+                sock,
+                jid,
+                fs.readFileSync(webpPath),
+                fs.readFileSync(session.audioPath),
+                msg
+            );
 
             clearDraft(sessionKey);
         } catch (err) {
@@ -479,7 +481,8 @@ async function handleSticker(sock, msg, jid, withAudio) {
     const id = Date.now();
     const inputPath = path.join(TEMP_DIR, `in_${id}.${isImage ? 'jpg' : 'mp4'}`);
     const webpPath = path.join(TEMP_DIR, `sticker_${id}.webp`);
-    const audioPath = path.join(TEMP_DIR, `audio_${id}.mp3`);
+    const oggAudioPath = path.join(TEMP_DIR, `audio_${id}.ogg`);
+    const mp3AudioPath = path.join(TEMP_DIR, `audio_${id}.mp3`);
 
     try {
         const buffer = await downloadMediaMessage(targetMsg, 'buffer', {});
@@ -487,10 +490,10 @@ async function handleSticker(sock, msg, jid, withAudio) {
 
         if (isVideo) {
             const actualDuration = await getMediaDuration(inputPath);
-            if (actualDuration > MAX_STICKER_SECONDS) {
+            if (Math.floor(actualDuration) > MAX_STICKER_SECONDS) {
                 await sock.sendMessage(
                     jid,
-                    { text: `⚠️ *Supera el límite de tiempo:* El video dura ${Math.ceil(actualDuration)}s y el máximo permitido es de ${MAX_STICKER_SECONDS} segundos.` },
+                    { text: `⚠️ *Supera el límite de tiempo:* El video dura ${Math.floor(actualDuration)}s y el máximo permitido es de ${MAX_STICKER_SECONDS} segundos.` },
                     { quoted: msg }
                 );
                 return;
@@ -498,14 +501,40 @@ async function handleSticker(sock, msg, jid, withAudio) {
         }
 
         await createWebpSticker(inputPath, webpPath, isVideo);
+
+        if (!withAudio && isVideo) {
+            // .sticker / .s en video: intenta enviar sticker nativo con audio (campo Protobuf 134)
+            let hasAudio = false;
+            try {
+                await execAsync(`ffmpeg -y -i "${inputPath}" -t ${MAX_STICKER_SECONDS} -vn -c:a libopus -b:a 32k -ar 48000 -ac 1 "${oggAudioPath}"`);
+                hasAudio = fs.existsSync(oggAudioPath) && fs.statSync(oggAudioPath).size > 0;
+            } catch (_) {
+                hasAudio = false;
+            }
+
+            if (hasAudio) {
+                await sendNativeSoundSticker(
+                    sock,
+                    jid,
+                    fs.readFileSync(webpPath),
+                    fs.readFileSync(oggAudioPath),
+                    msg
+                );
+            } else {
+                await sock.sendMessage(jid, { sticker: fs.readFileSync(webpPath) }, { quoted: msg });
+            }
+            return;
+        }
+
+        // Imagen o .sticker2 (sticker + MP3 separado)
         await sock.sendMessage(jid, { sticker: fs.readFileSync(webpPath) }, { quoted: msg });
 
         if (withAudio && isVideo) {
             try {
-                await execAsync(`ffmpeg -y -i "${inputPath}" -t ${MAX_STICKER_SECONDS} -vn -c:a libmp3lame -b:a 128k "${audioPath}"`);
-                if (fs.existsSync(audioPath) && fs.statSync(audioPath).size > 0) {
+                await execAsync(`ffmpeg -y -i "${inputPath}" -t ${MAX_STICKER_SECONDS} -vn -c:a libmp3lame -b:a 128k "${mp3AudioPath}"`);
+                if (fs.existsSync(mp3AudioPath) && fs.statSync(mp3AudioPath).size > 0) {
                     await sock.sendMessage(jid, {
-                        audio: fs.readFileSync(audioPath),
+                        audio: fs.readFileSync(mp3AudioPath),
                         mimetype: 'audio/mpeg',
                         ptt: false
                     }, { quoted: msg });
@@ -522,7 +551,7 @@ async function handleSticker(sock, msg, jid, withAudio) {
             { quoted: msg }
         );
     } finally {
-        [inputPath, webpPath, audioPath].forEach((p) => {
+        [inputPath, webpPath, oggAudioPath, mp3AudioPath].forEach((p) => {
             if (fs.existsSync(p)) fs.unlinkSync(p);
         });
     }
